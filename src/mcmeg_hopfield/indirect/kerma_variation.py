@@ -219,6 +219,9 @@ def tabelar_coeficientes(df_tidy: pd.DataFrame, kermas: dict,
     if modelo == 'v2':
         from .kerma_model_v2 import tabelar_v2
         return tabelar_v2(df_tidy, kermas, param_type)
+    if modelo == 'v3':      # per-node table for the interpolated-Hopfield-kerma model (see kerma_model_v3.py)
+        from .kerma_model_v3 import tabelar_v3
+        return tabelar_v3(df_tidy, kermas, param_type)
     rows = []
     for _, row in df_tidy.iterrows():
         chave = (row['campo'], row['ssd'])
@@ -361,11 +364,13 @@ def _filtrar_pontos_validos(df_coef: pd.DataFrame, r2_min: float = 0.85) -> pd.D
 
 
 def ajustar_modelo_kerma(df_coef: pd.DataFrame, param_type: str, r2_min: float = 0.85,
-                         modelo: str = 'stretched'):
+                         modelo: str = 'stretched', kermas: dict = None):
     """
     modelo='v2' -> `df_coef` must be the table returned by tabelar_coeficientes(..., modelo='v2');
     returns a single kerma_model_v2.ModeloKermaV2 (tensor generalisation) instead of the
     (fit_A, fit_tau, fit_beta) tuple of the legacy model.
+    modelo='v3' -> `df_coef` from tabelar_coeficientes(..., modelo='v3') and `kermas` (the extracted
+    kerma dict); returns a kerma_model_v3.ModeloKermaV3 that interpolates the extracted kermas.
 
     Ajusta os 3 modelos de generalizacao de uma vez, todos com a mesma
     familia de funcao saturante bivariada:
@@ -386,6 +391,9 @@ def ajustar_modelo_kerma(df_coef: pd.DataFrame, param_type: str, r2_min: float =
     if modelo == 'v2':
         from .kerma_model_v2 import ModeloKermaV2
         return ModeloKermaV2(df_coef, param_type)
+    if modelo == 'v3':      # `kermas` = the Hopfield/Fourier kermas themselves (they are the model)
+        from .kerma_model_v3 import ModeloKermaV3
+        return ModeloKermaV3(df_coef, param_type, kermas)
     df_valido = _filtrar_pontos_validos(df_coef, r2_min=r2_min)
 
     fit_A = _ajustar_decaimento_vs_campo_ssd(

@@ -30,7 +30,7 @@ from scipy.integrate import solve_ivp
 from mcmeg_hopfield.common.kernel import build_kernel, build_kernel_matrix
 
 
-def run_hopfield(K, ym, f_init, ym_scale, t_end=100.0, margem=2.0, lam=1e-3):
+def run_hopfield(K, ym, f_init, ym_scale, t_end=100.0, margem=2.0, lam=1e-3, mu=0.0):
     """
     Relaxa o kerma inicial f_init (chute fechado exp(-a*y)) para o kerma
     numerico F(y) = V que melhor reconstroi ym via K @ V, integrando a
@@ -55,6 +55,13 @@ def run_hopfield(K, ym, f_init, ym_scale, t_end=100.0, margem=2.0, lam=1e-3):
     valor ideal depende de b, do passo h e da normalizacao -- vale conferir
     com `oscillation_metrics` ou com uma curva L (residuo x norma de V).
 
+    `mu` (>=0): smoothness (2nd-difference) penalty, E += 1/2 mu ||D V||^2 with D the discrete
+    second-difference operator on the y grid, i.e. Tij = -(K.T K + lam I + mu D.T D).  It is the
+    same Hopfield network with a few extra (local, symmetric) connections between neighbouring
+    neurons.  It damps the cell-to-cell ripple that the ill-posed deconvolution produces and
+    makes the kerma continue smoothly (instead of collapsing to 0) beyond the last measured depth.
+    mu=0 reproduces the previous behaviour exactly.
+
     Returns
     -------
     V (kerma numerico, escala original), ok (bool, sucesso da integracao)
@@ -64,6 +71,10 @@ def run_hopfield(K, ym, f_init, ym_scale, t_end=100.0, margem=2.0, lam=1e-3):
     f_norm = f_init / escala
     Ii = K.T @ ym_n
     Tij = -(K.T @ K + lam * np.eye(K.shape[1]))   # Tikhonov: +lam na diagonal
+    if mu > 0.0:
+        n = K.shape[1]
+        D = np.diff(np.eye(n), 2, axis=0)             # (n-2, n): rows [1, -2, 1]
+        Tij = Tij - mu * (D.T @ D)                    # smoothness: neighbouring neurons coupled
     U0 = np.arctanh(np.clip(f_norm, -0.9999, 0.9999))
 
     def ode(t, U):
@@ -74,7 +85,7 @@ def run_hopfield(K, ym, f_init, ym_scale, t_end=100.0, margem=2.0, lam=1e-3):
         # ponto de equilibrio da dinamica.
         return margem * (Tij @ np.tanh(U)) + Ii
 
-    sol = solve_ivp(ode, [0, t_end], U0, method='RK45',
+    sol = solve_ivp(ode, [0, t_end], U0, method='RK45' if mu <= 0.0 else 'LSODA',
                      rtol=1e-6, atol=1e-8, dense_output=False)
     V = margem * np.tanh(sol.y[:, -1]) * ym_scale
     return V, sol.success
@@ -203,8 +214,39 @@ def oscillation_metrics(V):
     return tv, rms_d2, sign_changes
 
 
+def estender_cauda(xm, ym, comprimento=6.0, janela=5.0):
+    """
+    Pads the measured curve with a smooth exponential tail beyond the last measured depth.
+
+    The deconvolution cannot know what happens past the last measured depth, so the network
+    invents a bump just before it and collapses to zero after it, which shows up as a kink in the
+    reconstructed PDD near the end of the data.  Padding with the natural continuation of the
+    curve (PDD ~ A exp(-c x), fitted in log space on the last `janela` cm) moves that edge
+    effect `comprimento` cm away from the data.  The padded points are only used while the
+    network relaxes; errors and reconstructions are still reported on the measured depths.
+
+    Returns xm_ext, ym_ext (original points followed by the synthetic ones).
+    """
+    xm = np.asarray(xm, float); ym = np.asarray(ym, float)
+    if comprimento <= 0 or len(xm) < 4:
+        return xm, ym
+    sel = (xm >= xm[-1] - janela) & (ym > 0)
+    if sel.sum() < 3:
+        return xm, ym
+    c, ln_a = np.polyfit(xm[sel], np.log(ym[sel]), 1)
+    if not np.isfinite(c) or c >= 0:            # not decaying: keep the last slope out of the fit
+        c = min(c, -1e-3) if np.isfinite(c) else -1e-3
+        ln_a = np.log(ym[-1]) - c * xm[-1]
+    passo = float(np.median(np.diff(xm[-8:])))
+    xe = xm[-1] + passo * np.arange(1, int(round(comprimento / passo)) + 1)
+    # continue from the fitted line, shifted so the first padded point joins the last measured one
+    ye = np.exp(ln_a + c * xe)
+    ye *= ym[-1] / np.exp(ln_a + c * xm[-1])
+    return np.concatenate([xm, xe]), np.concatenate([ym, ye])
+
+
 def extrair_kerma_hopfield(xm, ym, a, b, ym_scale, N=64, t_end=100.0, y_max=40.0, margem=2.0,
-                           lam=1e-3):
+                           lam=1e-3, mu=0.0, extensao_cauda=0.0):
     """
     Pipeline completo para uma unica curva: monta o kernel a partir de (a, b),
     usa exp(-a*y) como chute inicial e roda o Hopfield para obter F(y).
@@ -217,7 +259,13 @@ def extrair_kerma_hopfield(xm, ym, a, b, ym_scale, N=64, t_end=100.0, y_max=40.0
     -------
     y, F, pdd_reconstruida, ok
     """
-    y, K, f_init, _ = build_kernel(xm, a, b, N=N, y_max=y_max)
-    V, ok = run_hopfield(K, ym, f_init, ym_scale, t_end=t_end, margem=margem, lam=lam)
+    if extensao_cauda > 0:
+        xe, ye = estender_cauda(xm, ym, comprimento=extensao_cauda)
+        y, K_e, f_init, _ = build_kernel(xe, a, b, N=N, y_max=y_max)
+        V, ok = run_hopfield(K_e, ye, f_init, ym_scale, t_end=t_end, margem=margem, lam=lam, mu=mu)
+        K = K_e[:len(xm)]                       # reconstruction reported on the measured depths only
+    else:
+        y, K, f_init, _ = build_kernel(xm, a, b, N=N, y_max=y_max)
+        V, ok = run_hopfield(K, ym, f_init, ym_scale, t_end=t_end, margem=margem, lam=lam, mu=mu)
     pdd_rec = (K @ (V / ym_scale)) * ym_scale
     return y, V, pdd_rec, ok

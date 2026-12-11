@@ -86,7 +86,7 @@ from mcmeg_hopfield.direct.reconstruction import (
 from mcmeg_hopfield.direct.plotting import (
     plotar_superficie_ab, plotar_superficie_pdd, plotar_familia_curvas, plotar_curva,
 )
-from mcmeg_hopfield.indirect.kerma_batch import gerar_kermas_batch
+from mcmeg_hopfield.indirect.kerma_batch import gerar_kermas_batch, HOPFIELD_N, HOPFIELD_T_END
 from mcmeg_hopfield.indirect.kerma_variation import (
     tabelar_coeficientes, ajustar_modelo_kerma, FORMULA_KERMA, FORMULA_CONSTANTES,
 )
@@ -715,7 +715,7 @@ class MetodoState:
         self.df_tidy = None
         self.kermas = None
         self.ssds_grade = None
-        self.N_val = 64
+        self.N_val = HOPFIELD_N
         self.kermas_csv = None
         self.kermas_png = None
         self.df_coef = None
@@ -724,6 +724,7 @@ class MetodoState:
         self.fits = {}
         self.fit_pngs = {}
         self.v2_modelo = None          # cached V2 model (built on demand)
+        self.v3_modelo = None          # cached V3 model (interpolated Hopfield kermas)
         self.curvas_hist = []          # reconstrucao avancada
         self.curvas_hist_simples = []  # reconstrucao simples
 
@@ -734,6 +735,7 @@ class MetodoState:
         self.fits = {}
         self.fit_pngs = {}
         self.v2_modelo = None
+        self.v3_modelo = None
 
 
 class DirectState:
@@ -1539,12 +1541,10 @@ class InverseTab(BaseTab):
         self.cb_metodo.addItem("Analytical (Fourier)", "fourier")
         self.cb_metodo.currentIndexChanged.connect(self._refresh_methodo_view)
         row.addWidget(self.cb_metodo)
-        row.addWidget(QtWidgets.QLabel("N (neurons/points):"))
-        self.sp_N = ispin(4, 100000, 64)
-        row.addWidget(self.sp_N)
-        row.addWidget(QtWidgets.QLabel("t_end (Hopfield):"))
-        self.sp_tend = dspin(0.0, 1e6, 100.0, 2, 10.0)
-        row.addWidget(self.sp_tend)
+        lbl_rede = QtWidgets.QLabel(f"Network: N = {HOPFIELD_N} neurons, t_end = {HOPFIELD_T_END:g} (fixed)")
+        lbl_rede.setToolTip("Tuned so the extracted kerma is smooth and reproduces the curves well "
+                            "(see indirect/kerma_batch.py).")
+        row.addWidget(lbl_rede)
         lay.addLayout(row)
         self.lbl_fourier = QtWidgets.QLabel(
             "Deconvolution in the frequency domain (FFT). Wiener/Tikhonov "
@@ -1689,8 +1689,11 @@ class InverseTab(BaseTab):
         self.cb_kerma_modelo = QtWidgets.QComboBox()
         self.cb_kerma_modelo.addItem("Stretched exp. (legacy)", "stretched")
         self.cb_kerma_modelo.addItem("V2 (surface zones, PDD-space fit)", "v2")
-        self.cb_kerma_modelo.setToolTip("Same kernel exp(-b(x-y)^2) and same b/d0 in both. V2 keeps the surface "
-                                        "cells of F(y) and is fitted in PDD space (indirect/kerma_model_v2.py).")
+        self.cb_kerma_modelo.addItem("V3 (interpolated Hopfield kermas)", "v3")
+        self.cb_kerma_modelo.setToolTip("Same kernel exp(-b(x-y)^2) and same b/d0 in all models. V2 keeps the surface "
+                                        "cells of F(y) and is fitted in PDD space (indirect/kerma_model_v2.py). "
+                                        "V3 has no parametric form: it interpolates the kermas extracted by the "
+                                        "network over field and SSD (indirect/kerma_model_v3.py).")
         row.addWidget(self.cb_kerma_modelo)
         self.btn_rec = QtWidgets.QPushButton("Generate curve")
         self.btn_rec.clicked.connect(self._reconstruir_avancada)
@@ -1763,7 +1766,6 @@ class InverseTab(BaseTab):
         self.sp_campo_fixo.setVisible(eh_ssd)
         # fourier widgets
         fourier = self._metodo() == "fourier"
-        self.sp_tend.setEnabled(not fourier)
         self.lbl_fourier.setVisible(fourier)
         self.chk_fourier_reg.setVisible(fourier)
         self.sp_fourier_lam.setEnabled(fourier and self.chk_fourier_reg.isChecked())
@@ -1868,8 +1870,8 @@ class InverseTab(BaseTab):
     def _calcular_kermas(self):
         self._sync_state()
         metodo = self._metodo()
-        N = int(self.sp_N.value())
-        t_end = float(self.sp_tend.value())
+        N = HOPFIELD_N
+        t_end = HOPFIELD_T_END
         regularizar = self.chk_fourier_reg.isChecked()
         lam = float(self.sp_fourier_lam.value())
         start = float(self.sp_g_start.value())
@@ -1997,7 +1999,7 @@ class InverseTab(BaseTab):
         metodo = self._metodo()
         ms = self._ms()
         kmodelo = self.cb_kerma_modelo.currentData() or "stretched"
-        if kmodelo == "v2":
+        if kmodelo in ("v2", "v3"):
             if ms.kermas is None or ms.df_tidy is None:
                 return
         elif not ms.fits or ms.df_coef is None:
@@ -2015,7 +2017,14 @@ class InverseTab(BaseTab):
         param_type = self.st.param_type
 
         def tarefa():
-            if kmodelo == "v2":
+            if kmodelo == "v3":
+                if ms.v3_modelo is None:      # cheap: just tabulates and stacks the extracted kermas
+                    df_v3 = tabelar_coeficientes(ms.df_tidy, ms.kermas, param_type, modelo="v3")
+                    ms.v3_modelo = ajustar_modelo_kerma(df_v3, param_type, modelo="v3", kermas=ms.kermas)
+                x_curva, pdd_ind, info = reconstruir_pdd_indireta(
+                    df_coef, None, None, None, campo, ssd, n_pts=n_pts, x_max=x_max,
+                    param_type=param_type, grade_direto=grade, modelo="v3", modelo_v3=ms.v3_modelo)
+            elif kmodelo == "v2":
                 if ms.v2_modelo is None:      # per-curve PDD-space fits (~20-30 s for 16 fields x 15 SSD), cached
                     df_v2 = tabelar_coeficientes(ms.df_tidy, ms.kermas, param_type, modelo="v2")
                     ms.v2_modelo = ajustar_modelo_kerma(df_v2, param_type, modelo="v2")

@@ -4,7 +4,7 @@ Desktop tool (PyQt5) for working with percentage depth dose (PDD) curves using a
 
 - **Method 1** (direct) – fits each measured curve with a closed-form model (parameters *a*, *b*), applies the Mayneord factor to move between SSDs, builds A/B surfaces over field size and SSD, and reconstructs PDD curves for arbitrary field/SSD.
 - **Method 2** (inverse) – extracts the numerical kerma F(y) from each curve (Hopfield network or Fourier/OLS). Two ways to reconstruct a PDD from it:
-  * **Generalized** – fits a generalized model of F(y) over field size and SSD (stretched exponential by default, or `v2`) and reconstructs any (field, SSD).
+  * **Generalized** – fits a generalized model of F(y) over field size and SSD (stretched exponential by default, `v2`, or `v3`) and reconstructs any (field, SSD). `v3` has no parametric form: it interpolates the kermas extracted by the Hopfield network over field size and SSD, so the network output is what the reconstruction is made of (`indirect/kerma_model_v3.py`).
   * **Simple** – uses the already extracted kerma directly, only for (field, SSD) combinations that were extracted.
 - **Comparison** – overlays reconstructed curves against reference curves (loaded from a file or pasted in) and reports the error.
 
@@ -75,6 +75,12 @@ pyinstaller --noconfirm mcmeg_hopfield.spec
 ```
 
 The app is created in `dist/MCMEG_Hopfield/`. Environment variables for the spec: `MCMEG_ONEFILE=1` (single file, which is what the Windows release uses) and `MCMEG_CONSOLE=1` (keep the console for debugging).
+
+## Network settings and the V3 comparison
+
+The Hopfield network settings are fixed in `indirect/kerma_batch.py` (N = 96, t_end = 1000, smoothness coupling 1e-3, 6 cm exponential tail pad). They were chosen by a hold-out sweep so that the reconstructed PDDs are smooth (N = 64 ripples with the cell period; no tail pad gives a kink at the last measured depth) and the error is below V2's.
+
+`python scripts/compare_v2_v3.py your_curves.csv [--edges]` removes each field size in turn from the whole pipeline, reconstructs it, and prints the V2 and V3 RMSE against the measured / Mayneord curve.
 
 ## Self-test
 

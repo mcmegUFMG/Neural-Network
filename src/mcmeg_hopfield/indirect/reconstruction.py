@@ -96,7 +96,7 @@ def reconstruir_pdd_indireta(df_coef, fit_A: dict, fit_tau: dict, fit_beta: dict
                               n_pts: int = 300, x_max: float = 30.0,
                               N: int = 64, y_max: float = 40.0,
                               param_type: str = None, grade_direto: dict = None,
-                              modelo: str = 'stretched', modelo_v2=None):
+                              modelo: str = 'stretched', modelo_v2=None, modelo_v3=None):
     """
     Reconstroi a curva de PDD completa para (campo, ssd) pela via indireta:
     kerma exponencial estirada previsto (A, tau, beta) convoluido com o
@@ -116,7 +116,8 @@ def reconstruir_pdd_indireta(df_coef, fit_A: dict, fit_tau: dict, fit_beta: dict
     tabela esparsa de kermas -- mais fraco, principalmente fora da grade
     onde os kermas foram extraidos.
 
-    `modelo`: 'stretched' (legacy, default) or 'v2' (F5 family fitted in PDD space, see
+    `modelo`: 'stretched' (legacy, default), 'v3' (interpolated Hopfield kermas, see
+    indirect/kerma_model_v3.py; needs `modelo_v3`, a ModeloKermaV3) or 'v2' (F5 family fitted in PDD space, see
     indirect/kerma_model_v2.py; needs `modelo_v2`, a ModeloKermaV2). The kernel, b and d0
     are the same in both; `N`/`y_max` only apply to the legacy path (V2 uses its own graded grid).
 
@@ -125,6 +126,13 @@ def reconstruir_pdd_indireta(df_coef, fit_A: dict, fit_tau: dict, fit_beta: dict
     x, pdd, info dict (com b, d0, A/tau/beta previstos, e `b_origem`
     indicando de onde veio o b usado)
     """
+    if modelo == 'v3':
+        from .kerma_model_v3 import reconstruir_pdd_indireta_v3
+        if modelo_v3 is None:
+            raise ValueError("modelo='v3' requires modelo_v3 (see kerma_model_v3.ModeloKermaV3)")
+        return reconstruir_pdd_indireta_v3(modelo_v3, campo, ssd, n_pts=n_pts, x_max=x_max,
+                                           df_coef=df_coef, param_type=param_type,
+                                           grade_direto=grade_direto)
     if modelo == 'v2':      # new F(y) model (same kernel, b and d0 source); legacy path below is untouched
         from .kerma_model_v2 import reconstruir_pdd_indireta_v2
         if modelo_v2 is None:

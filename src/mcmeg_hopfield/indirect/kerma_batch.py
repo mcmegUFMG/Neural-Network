@@ -19,12 +19,30 @@ from mcmeg_hopfield.direct.surfaces import detect_dmax_xy
 from mcmeg_hopfield.common.mayneord import apply_mayneord
 from .hopfield import extrair_kerma_hopfield, extrair_kerma_fourier
 
+# Network settings used by the application (no longer user-editable).  Chosen by a hold-out
+# sweep on the Mater Dei 6 MV / 10 MV data so that the extracted kermas (i) reproduce the curves
+# well, (ii) give smooth, non-oscillating reconstructed PDDs and (iii) beat the V2 model:
+#   N = 96          cells of 0.42 cm; at N = 64 (0.625 cm) the grid is coarser than the kernel width
+#                   (1/sqrt(2b) ~ 0.44 cm) and the reconstructed PDD ripples with the cell period
+#   t_end = 1000    enough relaxation time at N = 96 (t_end = 100 stops short of convergence)
+#   mu = 1e-3       smoothness coupling between neighbouring neurons (see hopfield.run_hopfield)
+#   lam = 1e-3      Tikhonov leak (unchanged)
+#   tail pad = 6 cm smooth exponential continuation of the curve while the network relaxes, so the
+#                   network does not invent a bump at the last measured depth (hopfield.estender_cauda)
+HOPFIELD_N = 96
+HOPFIELD_T_END = 1000.0
+HOPFIELD_LAM = 1e-3
+HOPFIELD_MU = 1e-3
+HOPFIELD_EXT_CAUDA = 6.0
+
 
 def gerar_kermas_batch(datasets: dict, params: dict, param_type: str,
                         ssd1: float, ssds, fixed_d0: float = None,
-                        N: int = 64, t_end: float = 100.0, y_max: float = 40.0,
+                        N: int = HOPFIELD_N, t_end: float = HOPFIELD_T_END, y_max: float = 40.0,
                         metodo: str = 'hopfield', margem: float = 2.0,
                         regularizar_fourier: bool = True, lam_fourier: float = 1e-3,
+                        lam_hopfield: float = HOPFIELD_LAM, mu_hopfield: float = HOPFIELD_MU,
+                        extensao_cauda: float = HOPFIELD_EXT_CAUDA,
                         verbose: bool = True):
     """
     For each (field, SSD), generates the PDD curve via Mayneord (from the curve
@@ -76,7 +94,8 @@ def gerar_kermas_batch(datasets: dict, params: dict, param_type: str,
             if metodo == 'hopfield':
                 y, F, pdd_rec, ok = extrair_kerma_hopfield(
                     xm, pdd_corrigida, a, b, ym_scale, N=N, t_end=t_end,
-                    y_max=y_max, margem=margem)
+                    y_max=y_max, margem=margem, lam=lam_hopfield, mu=mu_hopfield,
+                    extensao_cauda=extensao_cauda)
             else:
                 y, F, pdd_rec, ok = extrair_kerma_fourier(
                     xm, pdd_corrigida, b, ym_scale, N=N, y_max=y_max,
